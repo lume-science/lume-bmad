@@ -97,7 +97,7 @@ class LUMEBmadModel(ActionModel, InitialParticlesMixIn, FinalParticlesMixIn):
 
     def _ensure_saved_at_initialized(self) -> None:
         """Lazily initialize saved_at beam locations on first tracking operation."""
-        if not self._saved_at_initialized and self._dump_locations:
+        if not self._saved_at_initialized:
             logger.debug("Performing lazy saved_at initialization")
             elements = ",".join(self._dump_locations + ["BEGINNING", "END"])
             self.simulator.cmd(f"set beam saved_at = {elements}")

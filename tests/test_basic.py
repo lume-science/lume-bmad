@@ -56,6 +56,18 @@ class TestModel:
 
         model.reset()
 
+    def test_default_dump_locations_save_endpoint_particles(self):
+        tao = Tao(init_file="tests/fodo.init", noplot=True)
+        tao.cmd("set beam saved_at = qf")
+
+        model = LUMEBmadModel(tao, [])
+        assert tao.beam(0)["saved_at"] == "BEGINNING,END"
+
+        model.set({"track_type": "beam"})
+        for particles in (model.initial_particles, model.final_particles):
+            assert isinstance(particles, ParticleGroup)
+            assert particles.n_particle == 1000
+
     def test_get_reads_only_requested_values(self, model, monkeypatch):
         variable = model.supported_variables["mat6"]
 
