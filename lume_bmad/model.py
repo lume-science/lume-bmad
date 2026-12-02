@@ -57,51 +57,73 @@ class LUMEBmadModel(ActionModel, InitialParticlesMixIn, FinalParticlesMixIn):
             Length frequency of dumping tracked beam parameters for tao comb command. Default is 0.1 m.
 
         """
-        self._state = {}
+        self._initial_state: dict[str, Any] | None = None
+        self._dump_locations = dump_locations
+        self._saved_at_initialized = False
+        self._track_start_validated = False
+
         super().__init__(simulator=tao, action_variables=action_variables)
 
         self.comb_ds_save = comb_ds_save
         logger.debug("Initializing LUMEBmadModel with comb_ds_save=%s", comb_ds_save)
         self.simulator.cmd(f"set beam comb_ds_save = {self.comb_ds_save}")
 
-        # raise a warning if track_start is not the first element in the lattice
-        # NOTE: the first element in self.tao.lat_list("*", "ele.name") is "BEGINNING", so we grab the second element for the check
-        if self.tao.beam(0)["track_start"] != self.tao.lat_list("*", "ele.name")[1]:
-            msg = (
-                f"Warning: track_start is set to {self.tao.beam(0)['track_start']}, "
-                f"which is not the first element in the lattice {self.tao.lat_list('*', 'ele.name')[1]}. "
-                "This may lead to unexpected behavior if the initial particles "
-                "are not properly initialized at the track_start element."
-            )
-            logger.warning(msg)
-
         # Add model parameters read_only_variables
         model_output_variables = get_tao_output_variables(self.simulator)
-
         for var in model_output_variables:
             self.register_action_variable(var)
 
         # add track_type variable to control variables to allow toggling between single particle and beam tracking
         self.register_action_variable(TrackTypeAction())
 
-        # set dumping of beam distributions at the beginning and end of the lattice
-        self._dump_locations = dump_locations
-        elements = ",".join(dump_locations + ["BEGINNING", "END"])
-        self.simulator.cmd(f"set beam saved_at = {elements}")
-
         # Register dynamic outputs that depend on the current tracking mode.
         self._refresh_dynamic_action_variables()
 
-        # get initial state of the model
-        self.update_state()
-
-        self._initial_state = self._state.copy()
         logger.info(
             "Initialized LUMEBmadModel ",
         )
 
+    def _get_initial_control_state(self) -> dict[str, Any]:
+        """Capture reset values before the first write, without reading outputs."""
+        if self._initial_state is None:
+            self._initial_state = super()._get(
+                [
+                    name
+                    for name, variable in self.supported_variables.items()
+                    if not variable.read_only
+                ]
+            )
+        return self._initial_state
+
+    def _ensure_saved_at_initialized(self) -> None:
+        """Lazily initialize saved_at beam locations on first tracking operation."""
+        if not self._saved_at_initialized:
+            logger.debug("Performing lazy saved_at initialization")
+            elements = ",".join(self._dump_locations + ["BEGINNING", "END"])
+            self.simulator.cmd(f"set beam saved_at = {elements}")
+            self._saved_at_initialized = True
+
+    def _validate_track_start(self) -> None:
+        """Validate track_start matches first element in lattice."""
+        if not self._track_start_validated:
+            logger.debug("Performing lazy track_start validation")
+            track_start = self.tao.beam(0)["track_start"]
+            lat_names = self.tao.lat_list("*", "ele.name")
+            if track_start != lat_names[1]:
+                msg = (
+                    f"Warning: track_start is set to {track_start}, "
+                    f"which is not the first element in the lattice {lat_names[1]}. "
+                    "This may lead to unexpected behavior if the initial particles "
+                    "are not properly initialized at the track_start element."
+                )
+                logger.warning(msg)
+            self._track_start_validated = True
+
     def _refresh_dynamic_action_variables(self) -> None:
         """Synchronize comb and dumped-beam action variables with the current track type."""
+        self._ensure_saved_at_initialized()
+        self._validate_track_start()
+
         in_beam_mode = self.simulator.tao_global()["track_type"] == "beam"
 
         comb_names = list(TAO_COMB_OUTPUT_NAMES)
@@ -126,30 +148,14 @@ class LUMEBmadModel(ActionModel, InitialParticlesMixIn, FinalParticlesMixIn):
             elif beam_variable_name in self.supported_variables:
                 self.unregister_action_variable(beam_variable_name)
 
-    def _get(self, names: list[str]) -> dict[str, Any]:
-        """
-        Internal method to retrieve current values for specified variables.
-
-        Parameters
-        ----------
-        names : list[str]
-            List of variable names to retrieve
-
-        Returns
-        -------
-        dict[str, Any]
-            Dictionary mapping variable names to their current values
-        """
-        return {name: self._state[name] for name in names}
-
     def _set(self, values: dict[str, Any]) -> None:
         """
         Internal method to set input variables and compute outputs.
 
         This method:
-        1. Updates input variables in the state
+        1. Updates input variables in the simulator
         2. Performs calculations to update output variables
-        3. Stores results in the state
+        3. Refreshes dynamic output metadata without reading output values
 
         Parameters
         ----------
@@ -158,23 +164,19 @@ class LUMEBmadModel(ActionModel, InitialParticlesMixIn, FinalParticlesMixIn):
         """
         logger.debug("_set called with keys: %s", list(values.keys()))
 
-        # turn tao eager mode off to speed up setting multiple variables
-        self.simulator.cmd("set global lattice_calc_on = F")
-
-        # cache values from state for restoring later if needed
-        cached_state = self._state.copy()
+        self._get_initial_control_state()
+        # Snapshot only the controls being changed, before pausing calculations.
+        cached_state = super()._get(list(values))
 
         # set control variables using their respective set methods
         try:
+            self.simulator.cmd("set global lattice_calc_on = F")
             super()._set(values)
             # after setting all variables, turn eager mode back on
             self.simulator.cmd("set global lattice_calc_on = T")
 
             # track_type toggles the set of supported read-only outputs.
             self._refresh_dynamic_action_variables()
-
-            # update state with new input / output values
-            self.update_state()
 
         # handle errors specific to Tao commands
         except TaoCommandError as e:
@@ -183,26 +185,16 @@ class LUMEBmadModel(ActionModel, InitialParticlesMixIn, FinalParticlesMixIn):
                 values,
                 e,
             )
-            # restore cached state in case of error
-            self._state = cached_state
-
-            # get the writable variables from the cached state
-            writable_cached_state = {
-                name: cached_state[name]
-                for name in self.supported_variables
-                if not self.supported_variables[name].read_only
-            }
-
-            # restore the cached state using the parent class method
-            super()._set(writable_cached_state)
-
-            # ensure lattice calculations are turned back on after restoring state
-            self.simulator.cmd("set global lattice_calc_on = T")
+            try:
+                self.simulator.cmd("set global lattice_calc_on = F")
+                super()._set(cached_state)
+            finally:
+                self.simulator.cmd("set global lattice_calc_on = T")
 
             # track_type toggles the set of supported read-only outputs.
             self._refresh_dynamic_action_variables()
 
-            raise e
+            raise
 
         # handle other errors by re-raising them
         except Exception as e:
@@ -211,37 +203,6 @@ class LUMEBmadModel(ActionModel, InitialParticlesMixIn, FinalParticlesMixIn):
             self.simulator.cmd("set global lattice_calc_on = T")
 
             raise
-
-    def register_action_variable(self, variable: ActionVariable) -> None:
-        """
-        Register an action variable with the model.
-
-        This method adds the variable to the supported variables and initializes its value in the state.
-
-        Parameters
-        ----------
-        variable : ActionVariable
-            The action variable to register
-        """
-        super().register_action_variable(variable)
-        self._state[variable.name] = variable._get(self.simulator)
-
-    def update_state(self) -> None:
-        """
-        Update the model state by reading all supported variables.
-        """
-        logger.debug(
-            "Updating model state for %d supported variables",
-            len(self.supported_variables),
-        )
-        for name in self.supported_variables.keys():
-            try:
-                self._state[name] = self.supported_variables[name]._get(self.simulator)
-            except Exception:
-                logger.error("Error getting variable %s", name)
-                raise
-
-        logger.debug("Model state update complete")
 
     @property
     def start_element(self):
@@ -296,9 +257,6 @@ class LUMEBmadModel(ActionModel, InitialParticlesMixIn, FinalParticlesMixIn):
 
             self.simulator.set_initial_particles(particles)
 
-            # after setting the initial particles, we need to update the comb variables
-            # and the model state to reflect the new particle distribution and any changes to output
-            # variables that depend on the input beam
             self.simulator.cmd(f"set beam comb_ds_save = {self.comb_ds_save}")
             # PyTao installs the beam in single-particle mode; resume tracking.
             self.set({"track_type": "beam"})
@@ -316,26 +274,14 @@ class LUMEBmadModel(ActionModel, InitialParticlesMixIn, FinalParticlesMixIn):
             return None
 
     def reset(self):
-        """Reset the model to its initial state."""
+        """Restore controls captured before the first write, keeping track_type."""
         logger.info("Resetting model to initial state")
-
-        # get subset of initial state that corresponds to writable control variables
-        control_variable_names = [
-            name
-            for name, var in self.supported_variables.items()
-            if var.read_only is False
-        ]
-        # set initial control state, excluding beam-at-element variables since they are not writable
+        initial_state = self._get_initial_control_state()
         initial_control_state = {
-            name: self._initial_state[name]
-            for name in control_variable_names
-            if not isinstance(self.supported_variables[name], BeamAtElementVariable)
+            name: initial_state[name]
+            for name, variable in self.supported_variables.items()
+            if not variable.read_only and name != "track_type" and name in initial_state
         }
-
-        # remove the track_type from the initial control state if it exists
-        if "track_type" in initial_control_state:
-            del initial_control_state["track_type"]
-
         self.set(initial_control_state)
 
     def archive(

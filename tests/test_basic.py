@@ -56,6 +56,82 @@ class TestModel:
 
         model.reset()
 
+    def test_default_dump_locations_save_endpoint_particles(self):
+        tao = Tao(init_file="tests/fodo.init", noplot=True)
+        tao.cmd("set beam saved_at = qf")
+
+        model = LUMEBmadModel(tao, [])
+        assert tao.beam(0)["saved_at"] == "BEGINNING,END"
+
+        model.set({"track_type": "beam"})
+        for particles in (model.initial_particles, model.final_particles):
+            assert isinstance(particles, ParticleGroup)
+            assert particles.n_particle == 1000
+
+    def test_get_reads_only_requested_values(self, model, monkeypatch):
+        variable = model.supported_variables["mat6"]
+
+        def unexpected_read(*args, **kwargs):
+            pytest.fail("Unrequested outputs must not be read")
+
+        monkeypatch.setattr(type(variable), "_get", unexpected_read)
+        assert (
+            model.get_value("qf:B1_GRADIENT")
+            == model.tao.ele_gen_attribs("qf")["B1_GRADIENT"]
+        )
+        model.tao.cmd("set ele qf B1_GRADIENT = 0.3")
+        assert model.get_value("qf:B1_GRADIENT") == 0.3
+
+    @pytest.mark.parametrize("track_type", ["single", "beam"])
+    def test_set_does_not_read_outputs(self, model, monkeypatch, track_type):
+        def unexpected_read(*args, **kwargs):
+            pytest.fail("Setting controls must not read output values")
+
+        for variable in model.supported_variables.values():
+            if variable.read_only:
+                monkeypatch.setattr(type(variable), "_get", unexpected_read)
+        monkeypatch.setattr(model.tao, "particles", unexpected_read)
+        model.set({"track_type": track_type, "qf:B1_GRADIENT": 0.2})
+        model.register_action_variable(
+            ScreenImageVariable(
+                name="qf_screen",
+                shape=(10, 10),
+                pixel_size=0.002,
+                element_name="qf",
+            )
+        )
+        reads = []
+        original_get = EleScalarVariable._get
+
+        def record_get(variable, simulator):
+            reads.append(variable.name)
+            return original_get(variable, simulator)
+
+        monkeypatch.setattr(EleScalarVariable, "_get", record_get)
+        model.set({"qf:B1_GRADIENT": 0.3})
+        assert reads == ["qf:B1_GRADIENT"]
+        assert model.tao.ele_gen_attribs("qf")["B1_GRADIENT"] == 0.3
+        model.reset()
+
+    def test_reset_restores_controls_before_first_set(self, model):
+        initial = model.get(["qf:B1_GRADIENT", "qd:B1_GRADIENT"])
+        model.set({"qf:B1_GRADIENT": 0.2})
+        model.set({"qd:B1_GRADIENT": -0.3})
+        model.reset()
+        assert model.get(list(initial)) == initial
+
+    def test_snapshot_read_failure_keeps_calculations_enabled(self, model, monkeypatch):
+        model.set({"qf:B1_GRADIENT": 0.2})
+
+        def fail_get(*args, **kwargs):
+            raise RuntimeError("control read failed")
+
+        monkeypatch.setattr(EleScalarVariable, "_get", fail_get)
+        with pytest.raises(RuntimeError, match="control read failed"):
+            model.set({"qf:B1_GRADIENT": 0.3})
+        assert model.tao.tao_global()["lattice_calc_on"] is True
+        assert model.tao.ele_gen_attribs("qf")["B1_GRADIENT"] == 0.2
+
     def test_beam_tracking(self, model):
         # set track_type to "beam" to enable tracking
         model.set({"track_type": "beam"})
@@ -169,7 +245,7 @@ class TestModel:
         model.set({"track_type": "single"})
         assert model.get(["track_type"])["track_type"] == "single"
 
-        # In single mode update_state removes the beam dumps from the list of supported variables
+        # Switching to single mode removes the supported beam outputs.
         for var in ["qf_beam", "qd_beam"]:
             with pytest.raises(ValueError):
                 model.get([var])
@@ -298,19 +374,17 @@ class TestModel:
         model.get(list(model.supported_variables.keys()))
         model.reset()
 
-    def test_setting_initial_particles_updates_state(self, model):
+    def test_setting_initial_particles_reads_current_outputs(self, model):
         model.set({"track_type": "beam"})
         particles = ParticleGroup(TEST_BEAM_PATH)
 
-        # add a dummy value that should be updated when the state is updated after setting the initial particles
-        model._state["mat6"] = np.zeros(
-            (len(model.tao.lat_list("*", "ele.name")), 6, 6)
-        )
-
-        # after setting the initial particles, the model state should be updated to reflect the new beam
         model.initial_particles = particles
         assert model.initial_particles == particles
-        assert not np.all(model._state["mat6"] == 0)
+        assert model.get_value("qf_beam") == model.tao.particles("qf")
+        expected = np.asarray(model.tao.lat_list("*", "ele.mat6")).reshape(
+            model.supported_variables["mat6"].shape
+        )
+        np.testing.assert_array_equal(model.get_value("mat6"), expected)
 
         model.reset()
 
@@ -376,7 +450,7 @@ class TestModel:
         assert restored_state["qf:B1_GRADIENT"] == cached_state["qf:B1_GRADIENT"]
         for name, value in cached_state.items():
             if isinstance(value, np.ndarray):
-                assert np.array_equal(restored_state[name], value, equal_nan=True)
+                np.testing.assert_array_equal(restored_state[name], value)
             else:
                 assert restored_state[name] == value
 
@@ -609,7 +683,6 @@ class TestModel:
         initial = model.initial_particles
         final = model.final_particles
         archive_path = model.archive(tmp_path / "metadata_only.h5")
-        cached = model._state.copy()
 
         def unexpected_read(*args, **kwargs):
             pytest.fail("Variable values must not be read or validated")
@@ -621,8 +694,6 @@ class TestModel:
         assert (
             writer(model, archive_path, include_variable_values=False) == archive_path
         )
-        assert model._state.keys() == cached.keys()
-        assert all(model._state[name] is value for name, value in cached.items())
         with h5py.File(archive_path, "r") as archive:
             assert list(archive["variables"]) == list(model.supported_variables)
             for node in archive["variables"].values():
@@ -682,7 +753,6 @@ class TestModel:
     ):
         model.set({"track_type": "beam", "qf:B1_GRADIENT": 0.3, "qd:B1_GRADIENT": -0.2})
         variable = model.supported_variables[failed_name]
-        cached = model._state[failed_name]
         original_get = type(variable)._get
 
         def fail_get(self, simulator):
@@ -702,7 +772,8 @@ class TestModel:
             )
             assert "error" not in archive["variables/qd:B1_GRADIENT"].attrs
             assert archive["variables/qd:B1_GRADIENT"][()] == -0.2
-        assert model._state[failed_name] is cached
+        with pytest.raises(RuntimeError, match="test variable read failure"):
+            model.get_value(failed_name)
         assert f"Unable to read archive variable {failed_name}" in caplog.text
         frame = read_archive_variables(archive_path)
         assert frame.attrs["errors"] == {
