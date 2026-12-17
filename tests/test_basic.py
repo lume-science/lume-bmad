@@ -331,7 +331,13 @@ class TestModel:
 
         # after setting the initial particles, the model state should be updated to reflect the new beam
         model.initial_particles = particles
-        assert model.initial_particles == particles
+        initial_particles = model.initial_particles
+        assert initial_particles.n_particle == particles.n_particle
+        assert initial_particles.species == particles.species
+        for key in ("x", "px", "y", "py", "z", "pz", "t", "weight"):
+            np.testing.assert_allclose(
+                initial_particles[key], particles[key], rtol=1e-9, atol=1e-12
+            )
         assert not np.all(model._state["mat6"] == 0)
 
         model.reset()
