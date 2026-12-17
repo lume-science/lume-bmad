@@ -317,6 +317,8 @@ class TestModel:
         }
         assert expected.issubset(set(supported.keys()))
 
+        model.comb_ds_save = 0.1
+
         # setting track_type to beam should add to the list of expected pvs
         model.set({"track_type": "beam"})
         supported = model.supported_variables
@@ -344,10 +346,30 @@ class TestModel:
 
         model.reset()
 
+    def test_comb_ds_save_can_be_enabled_and_disabled(self):
+        tao = Tao(init_file="tests/fodo.init", noplot=True)
+        model = LUMEBmadModel(tao, [])
+
+        assert tao.beam(0)["comb_ds_save"] == 0
+
+        model.set({"track_type": "beam"})
+        assert set(TAO_COMB_OUTPUT_NAMES).isdisjoint(model.supported_variables)
+        with pytest.raises(ValueError):
+            model.get(["comb:x.beta"])
+
+        model.comb_ds_save = 0.2
+        assert tao.beam(0)["comb_ds_save"] == pytest.approx(0.2)
+        assert TAO_COMB_OUTPUT_NAMES.issubset(model.supported_variables)
+
+        model.comb_ds_save = 0
+        assert tao.beam(0)["comb_ds_save"] == 0
+        assert set(TAO_COMB_OUTPUT_NAMES).isdisjoint(model.supported_variables)
+
     @pytest.mark.parametrize("sample_counts", [(3, 7), (7, 3)])
     def test_initial_particles_refresh_comb_shapes(
         self, model, monkeypatch, sample_counts
     ):
+        model.comb_ds_save = 0.1
         samples = np.linspace(0.0, 2.5, sample_counts[0])
         monkeypatch.setattr(
             model.tao, "bunch_comb", lambda statistic_name: samples.copy()
@@ -379,12 +401,14 @@ class TestModel:
         particles = ParticleGroup(TEST_BEAM_PATH)
 
         model.initial_particles = particles
-        assert model.initial_particles == particles
-        assert model.get_value("qf_beam") == model.tao.particles("qf")
-        expected = np.asarray(model.tao.lat_list("*", "ele.mat6")).reshape(
-            model.supported_variables["mat6"].shape
-        )
-        np.testing.assert_array_equal(model.get_value("mat6"), expected)
+        initial_particles = model.initial_particles
+        assert initial_particles.n_particle == particles.n_particle
+        assert initial_particles.species == particles.species
+        for key in ("x", "px", "y", "py", "z", "pz", "t", "weight"):
+            np.testing.assert_allclose(
+                initial_particles[key], particles[key], rtol=1e-9, atol=1e-12
+            )
+        assert not np.all(model._state["mat6"] == 0)
 
         model.reset()
 

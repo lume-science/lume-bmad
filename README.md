@@ -75,6 +75,11 @@ qf_beam = model.get_value("qf_beam")
 print(qf_beam.n_particle)
 ```
 
+Comb dumping is disabled by default. Pass `comb_ds_save=0.1` to the model
+constructor or assign a nonzero interval to `model.comb_ds_save` at runtime to
+enable Tao comb saving and expose `comb:*` variables in beam tracking mode.
+Assigning zero disables comb saving and removes those variables.
+
 If you want to run this example from outside the repository, copy both fixture files together and pass the path to that copied `fodo.init`.
 
 ## Archiving and restoring
