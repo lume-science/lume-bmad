@@ -163,22 +163,6 @@ class LUMEBmadModel(ActionModel, InitialParticlesMixIn, FinalParticlesMixIn):
         """Reapply the comb-dump interval after Tao resets its beam settings."""
         self.simulator.cmd(f"set beam comb_ds_save = {self.comb_ds_save}")
 
-    def _get(self, names: list[str]) -> dict[str, Any]:
-        """
-        Internal method to retrieve current values for specified variables.
-
-        Parameters
-        ----------
-        names : list[str]
-            List of variable names to retrieve
-
-        Returns
-        -------
-        dict[str, Any]
-            Dictionary mapping variable names to their current values
-        """
-        return {name: self._state[name] for name in names}
-
     def _set(self, values: dict[str, Any]) -> None:
         """
         Internal method to set input variables and compute outputs.
