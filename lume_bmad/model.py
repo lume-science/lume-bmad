@@ -40,7 +40,7 @@ class LUMEBmadModel(ActionModel, InitialParticlesMixIn, FinalParticlesMixIn):
         tao: Tao,
         action_variables: list[ActionVariable],
         dump_locations: list[str] = [],
-        comb_ds_save: float = 0.1,
+        comb_ds_save: float = 0.0,
     ):
         """
         Initialize the Bmad model.
@@ -54,7 +54,7 @@ class LUMEBmadModel(ActionModel, InitialParticlesMixIn, FinalParticlesMixIn):
         dump_locations: list[str], optional
             List of element names at which to dump the beam distribution in addition to the start and end of the lattice.
         comb_ds_save: float, optional
-            Length frequency of dumping tracked beam parameters for tao comb command. Default is 0.1 m.
+            Length frequency of dumping tracked beam parameters for tao comb command. Default is 0, which disables comb output.
 
         """
         self._state = {}
@@ -62,7 +62,6 @@ class LUMEBmadModel(ActionModel, InitialParticlesMixIn, FinalParticlesMixIn):
 
         self.comb_ds_save = comb_ds_save
         logger.debug("Initializing LUMEBmadModel with comb_ds_save=%s", comb_ds_save)
-        self.simulator.cmd(f"set beam comb_ds_save = {self.comb_ds_save}")
 
         # raise a warning if track_start is not the first element in the lattice
         # NOTE: the first element in self.tao.lat_list("*", "ele.name") is "BEGINNING", so we grab the second element for the check
@@ -100,12 +99,24 @@ class LUMEBmadModel(ActionModel, InitialParticlesMixIn, FinalParticlesMixIn):
             "Initialized LUMEBmadModel ",
         )
 
+    @property
+    def comb_ds_save(self) -> float:
+        """Length interval for Tao comb output saving; zero disables comb output."""
+        return self._comb_ds_save
+
+    @comb_ds_save.setter
+    def comb_ds_save(self, value: float) -> None:
+        self.simulator.cmd(f"set beam comb_ds_save = {value}")
+        self._comb_ds_save = value
+        if hasattr(self, "_dump_locations"):
+            self._refresh_dynamic_action_variables()
+
     def _refresh_dynamic_action_variables(self) -> None:
         """Synchronize comb and dumped-beam action variables with the current track type."""
         in_beam_mode = self.simulator.tao_global()["track_type"] == "beam"
 
         comb_names = list(TAO_COMB_OUTPUT_NAMES)
-        if in_beam_mode:
+        if in_beam_mode and self.comb_ds_save != 0:
             for variable in get_tao_comb_output_variables(self.simulator):
                 self.register_action_variable(variable)
         else:
@@ -125,6 +136,10 @@ class LUMEBmadModel(ActionModel, InitialParticlesMixIn, FinalParticlesMixIn):
                 )
             elif beam_variable_name in self.supported_variables:
                 self.unregister_action_variable(beam_variable_name)
+
+    def _set_comb_dump_interval(self) -> None:
+        """Reapply the comb-dump interval after Tao resets its beam settings."""
+        self.simulator.cmd(f"set beam comb_ds_save = {self.comb_ds_save}")
 
     def _get(self, names: list[str]) -> dict[str, Any]:
         """
@@ -299,7 +314,7 @@ class LUMEBmadModel(ActionModel, InitialParticlesMixIn, FinalParticlesMixIn):
             # after setting the initial particles, we need to update the comb variables
             # and the model state to reflect the new particle distribution and any changes to output
             # variables that depend on the input beam
-            self.simulator.cmd(f"set beam comb_ds_save = {self.comb_ds_save}")
+            self._set_comb_dump_interval()
             # PyTao installs the beam in single-particle mode; resume tracking.
             self.set({"track_type": "beam"})
         else:
