@@ -44,8 +44,8 @@ def archive_model(
     No tracking mode changes are made to obtain unavailable particles.
     Failed variable or particle reads are logged and saved as NaN placeholders
     with an ``error`` attribute. Array variables retain their declared shape.
-    Successful reads refresh the model cache; failed reads do not replace it.
-    With ``include_variable_values=False``, skip variable reads and cache updates
+    Values are read directly from Tao without caching them in the model.
+    With ``include_variable_values=False``, skip variable reads
     but retain descriptor metadata in groups marked ``kind="omitted"``.
     The initial/final particle distributions and Tao files are unaffected.
 
@@ -74,7 +74,6 @@ def archive_model(
             )
         else:
             values[name] = value
-            model._state[name] = value
 
     distributions: dict[str, ParticleGroup | None] = {}
     particle_errors: dict[str, str] = {}
