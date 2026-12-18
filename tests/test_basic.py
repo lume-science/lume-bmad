@@ -408,7 +408,7 @@ class TestModel:
             np.testing.assert_allclose(
                 initial_particles[key], particles[key], rtol=1e-9, atol=1e-12
             )
-        assert not np.all(model._state["mat6"] == 0)
+        assert not np.all(model.get_value("mat6") == 0)
 
         model.reset()
 
