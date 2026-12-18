@@ -427,6 +427,30 @@ class TestModel:
 
         model.reset()
 
+    def test_set_with_initial_particles_tracks_once(self, model, monkeypatch):
+        model.set({"track_type": "beam"})
+        particles = ParticleGroup(TEST_BEAM_PATH)
+
+        # count the model updates, each one makes Tao track the beam
+        set_calls = []
+        original_set = model._set
+        monkeypatch.setattr(
+            model,
+            "_set",
+            lambda values: set_calls.append(values) or original_set(values),
+        )
+
+        model.set_with_initial_particles(particles, {"qf:B1_GRADIENT": 0.2})
+
+        # the new beam and the new value are applied in a single update
+        assert len(set_calls) == 1
+        assert model.get(["qf:B1_GRADIENT"])["qf:B1_GRADIENT"] == 0.2
+        np.testing.assert_allclose(
+            model.initial_particles["x"], particles["x"], rtol=1e-9, atol=1e-12
+        )
+
+        model.reset()
+
     def test_setting_initial_particles_before_first_beam_track(
         self, model, tmp_path, monkeypatch
     ):

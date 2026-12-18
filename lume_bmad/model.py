@@ -264,6 +264,21 @@ class LUMEBmadModel(ActionModel, InitialParticlesMixIn, FinalParticlesMixIn):
         during assignment and are enabled once the new particles are installed.
 
         """
+        self.set_with_initial_particles(particles, {})
+
+    def set_with_initial_particles(
+        self, particles: ParticleGroup, values: dict[str, Any]
+    ) -> None:
+        """
+        Set the initial particle distribution and variable values, tracking once.
+
+        Parameters
+        ----------
+        particles : ParticleGroup
+            Initial particle distribution for tracking
+        values : dict[str, Any]
+            Dictionary of variable names and values to set
+        """
         if self.simulator.tao_global()["track_type"] == "beam":
             # drift particles to fixed z and subtract mean t coordinate for bmad compatibility
             particles.drift_to_z()
@@ -278,7 +293,7 @@ class LUMEBmadModel(ActionModel, InitialParticlesMixIn, FinalParticlesMixIn):
             # variables that depend on the input beam
             self._set_comb_dump_interval()
             # PyTao installs the beam in single-particle mode; resume tracking.
-            self.set({"track_type": "beam"})
+            self.set({"track_type": "beam", **values})
         else:
             raise ValueError(
                 "Cannot set initial_particles when track_type is not 'beam'"
